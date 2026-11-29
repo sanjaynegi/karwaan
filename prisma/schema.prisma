@@ -1,0 +1,234 @@
+// Caravan — data model
+// SQLite for local dev; swap `provider` to "postgresql" for production.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model Trip {
+  id          String    @id @default(cuid())
+  slug        String    @unique
+  name        String
+  type        String    @default("group") // reunion | family | group | office
+  destination String?
+  startDate   DateTime?
+  endDate     DateTime?
+  datesLocked Boolean   @default(false)
+  joinMode    String    @default("open") // open | approval
+  planDays    Int       @default(0) // itinerary days added beyond what the dates imply
+  createdAt   DateTime  @default(now())
+
+  members     Member[]
+  pollOptions PollOption[]
+  expenses    Expense[]
+  itinerary   ItineraryItem[]
+  packing     PackingItem[]
+  messages    Message[]
+  settlements Settlement[]
+  pools       Pool[]
+}
+
+model Member {
+  id          String   @id @default(cuid())
+  tripId      String
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  name        String
+  role        String   @default("participant") // coordinator | participant
+  avatarColor String
+  createdAt   DateTime @default(now())
+
+  // How this member wants to be paid back (all optional; visible to trip members).
+  upiId         String?
+  accountName   String?
+  accountNumber String?
+  ifsc          String?
+
+  votes         PollVote[]
+  expensesPaid  Expense[]          @relation("paidBy")
+  shares        ExpenseShare[]
+  packedItems   PackingItem[]
+  messages      Message[]
+  paidOut       Settlement[]       @relation("settlementFrom")
+  received      Settlement[]       @relation("settlementTo")
+  poolsHeld     Pool[]             @relation("poolHolder")
+  contributions PoolContribution[]
+
+  // Set once the person verifies their phone; lets them get back in from any device.
+  userId String?
+  user   User?   @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@unique([tripId, userId])
+  @@index([tripId])
+}
+
+// A person verified by phone OTP. Owns one Member per trip they're on.
+model User {
+  id        String   @id @default(cuid())
+  phone     String   @unique // 10-digit Indian mobile, no country code
+  createdAt DateTime @default(now())
+
+  members Member[]
+}
+
+// An OTP sent through Message Central; kept in the DB so it survives restarts.
+model OtpRequest {
+  id             String   @id @default(cuid())
+  phone          String
+  verificationId String
+  attempts       Int      @default(0)
+  createdAt      DateTime @default(now())
+
+  @@index([phone, createdAt])
+}
+
+model PollOption {
+  id        String    @id @default(cuid())
+  tripId    String
+  trip      Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  label     String
+  startDate DateTime?
+  endDate   DateTime?
+  createdAt DateTime  @default(now())
+
+  votes PollVote[]
+
+  @@index([tripId])
+}
+
+model PollVote {
+  id        String     @id @default(cuid())
+  optionId  String
+  option    PollOption @relation(fields: [optionId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member     @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  createdAt DateTime   @default(now())
+
+  @@unique([optionId, memberId])
+}
+
+model Expense {
+  id          String   @id @default(cuid())
+  tripId      String
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  description String
+  amountCents Int
+  currency    String   @default("INR")
+  paidById    String
+  paidBy      Member   @relation("paidBy", fields: [paidById], references: [id], onDelete: Cascade)
+  // Set when the holder paid this out of a shared pool (paidById is then the holder).
+  poolId      String?
+  pool        Pool?    @relation(fields: [poolId], references: [id], onDelete: Cascade)
+  createdAt   DateTime @default(now())
+
+  shares ExpenseShare[]
+
+  @@index([tripId])
+}
+
+model ExpenseShare {
+  id          String  @id @default(cuid())
+  expenseId   String
+  expense     Expense @relation(fields: [expenseId], references: [id], onDelete: Cascade)
+  memberId    String
+  member      Member  @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  amountCents Int
+
+  @@unique([expenseId, memberId])
+}
+
+model ItineraryItem {
+  id          String   @id @default(cuid())
+  tripId      String
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  day         Int
+  title       String
+  note        String?
+  time        String? // "HH:MM", 24h
+  category    String   @default("other") // food | travel | stay | activity | other
+  location    String?
+  sortOrder   Int      @default(0) // tie-break for items without a time
+  createdById String?
+  createdAt   DateTime @default(now())
+
+  @@index([tripId, day])
+}
+
+model PackingItem {
+  id          String   @id @default(cuid())
+  tripId      String
+  trip        Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  label       String
+  claimedById String?
+  claimedBy   Member?  @relation(fields: [claimedById], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+
+  @@index([tripId])
+}
+
+// Group chat for a trip. History is read newest-first by (tripId, createdAt).
+model Message {
+  id        String   @id @default(cuid())
+  tripId    String
+  trip      Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  memberId  String
+  member    Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  body      String
+  createdAt DateTime @default(now())
+
+  @@index([tripId, createdAt])
+}
+
+// A repayment between two members ("Bilal paid Asha ₹500"). Offsets expense balances.
+model Settlement {
+  id           String   @id @default(cuid())
+  tripId       String
+  trip         Trip     @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  fromId       String
+  from         Member   @relation("settlementFrom", fields: [fromId], references: [id], onDelete: Cascade)
+  toId         String
+  to           Member   @relation("settlementTo", fields: [toId], references: [id], onDelete: Cascade)
+  amountCents  Int
+  method       String   @default("upi") // upi | bank | cash | other
+  recordedById String
+  createdAt    DateTime @default(now())
+
+  @@index([tripId])
+}
+
+// A shared kitty: members hand money to one holder, who spends it on the group's behalf.
+// While open it's tracked on its own; once closed it folds into the trip's balances.
+model Pool {
+  id        String    @id @default(cuid())
+  tripId    String
+  trip      Trip      @relation(fields: [tripId], references: [id], onDelete: Cascade)
+  name      String
+  holderId  String
+  holder    Member    @relation("poolHolder", fields: [holderId], references: [id], onDelete: Cascade)
+  closedAt  DateTime?
+  createdAt DateTime  @default(now())
+
+  contributions PoolContribution[]
+  expenses      Expense[]
+
+  @@index([tripId])
+}
+
+// Money a member put into a pool (handed to the holder).
+model PoolContribution {
+  id           String   @id @default(cuid())
+  poolId       String
+  pool         Pool     @relation(fields: [poolId], references: [id], onDelete: Cascade)
+  memberId     String
+  member       Member   @relation(fields: [memberId], references: [id], onDelete: Cascade)
+  amountCents  Int
+  method       String   @default("upi") // upi | bank | cash | other
+  recordedById String
+  createdAt    DateTime @default(now())
+
+  @@index([poolId])
+}
