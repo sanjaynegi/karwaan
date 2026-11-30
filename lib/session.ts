@@ -9,13 +9,19 @@ import { prisma } from "@/lib/db";
 //    recognised as their linked member on every trip, on any device, even after
 //    the per-trip cookies are cleared.
 
-const SECRET = process.env.CARAVAN_SECRET || "caravan-dev-secret-change-me";
+// Checked on use (not at import) so `next build` works without the secret.
+function secret(): string {
+  const s = process.env.CARAVAN_SECRET;
+  if (s) return s;
+  if (process.env.NODE_ENV === "production") throw new Error("CARAVAN_SECRET is not set");
+  return "caravan-dev-secret-change-me";
+}
 const COOKIE_PREFIX = "cv_m_";
 const USER_COOKIE = "cv_u";
 const YEAR = 60 * 60 * 24 * 365;
 
 function sign(value: string): string {
-  return createHmac("sha256", SECRET).update(value).digest("base64url");
+  return createHmac("sha256", secret()).update(value).digest("base64url");
 }
 
 function makeToken(id: string, ns = ""): string {

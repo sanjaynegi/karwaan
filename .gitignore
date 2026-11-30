@@ -47,3 +47,4 @@ next-env.d.ts
 # local Claude Code settings
 /.claude/
 !.env.example
+!.env.production.example
